@@ -1,0 +1,38 @@
+### Health
+GET http://localhost:4000/api/health
+
+### Get CSRF token (copy csrfToken from response)
+GET http://localhost:4000/api/csrf-token
+
+### Register admin (replace _csrf)
+POST http://localhost:4000/api/register
+Content-Type: application/json
+
+{
+  "name": "Admin Local",
+  "email": "admin.local@example.com",
+  "password": "password123",
+  "role": "admin",
+  "_csrf": "PUT_TOKEN_HERE"
+}
+
+### Login (replace _csrf)
+POST http://localhost:4000/api/login
+Content-Type: application/json
+
+{
+  "email": "admin.local@example.com",
+  "password": "password123",
+  "_csrf": "PUT_TOKEN_HERE"
+}
+
+### Create slot (replace _csrf, keep cookies/session in same client)
+POST http://localhost:4000/api/admin/slots
+Content-Type: application/json
+
+{
+  "date": "2026-07-01",
+  "time": "10:00",
+  "capacity": 3,
+  "_csrf": "PUT_TOKEN_HERE"
+}
