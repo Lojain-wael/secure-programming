@@ -29,8 +29,11 @@ function App() {
   const [user, setUser] = useState(null);
   const [csrfToken, setCsrfToken] = useState("");
   const [slots, setSlots] = useState([]);
+  const [apartments, setApartments] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [apartmentBookings, setApartmentBookings] = useState([]);
   const [adminBookings, setAdminBookings] = useState([]);
+  const [adminApartmentBookings, setAdminApartmentBookings] = useState([]);
   const [adminUsers, setAdminUsers] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [stats, setStats] = useState({});
@@ -46,6 +49,7 @@ function App() {
   const [usersPage, setUsersPage] = useState(1);
   const [bookingsPage, setBookingsPage] = useState(1);
   const [auditPage, setAuditPage] = useState(1);
+  const [apartmentForm, setApartmentForm] = useState({});
 
   const isAdmin = useMemo(() => user?.role === "admin", [user]);
 
@@ -70,10 +74,28 @@ function App() {
     setSlots(data.slots);
   };
 
+  const loadApartments = async () => {
+    const data = await api("/api/apartments");
+    setApartments(data.apartments);
+    setApartmentForm((prev) => {
+      const next = { ...prev };
+      for (const apt of data.apartments) {
+        if (!next[apt.id]) next[apt.id] = { checkIn: "", checkOut: "", guests: 1 };
+      }
+      return next;
+    });
+  };
+
   const loadBookings = async () => {
     if (!user) return;
     const data = await api("/api/bookings");
     setBookings(data.bookings);
+  };
+
+  const loadApartmentBookings = async () => {
+    if (!user) return;
+    const data = await api("/api/apartment-bookings");
+    setApartmentBookings(data.bookings);
   };
 
   const loadStats = async () => {
@@ -84,9 +106,14 @@ function App() {
 
   const loadAdminData = async () => {
     if (!isAdmin) return;
-    const [usersData, bookingsData] = await Promise.all([api("/api/admin/users"), api("/api/admin/bookings")]);
+    const [usersData, bookingsData, apartmentBookingsData] = await Promise.all([
+      api("/api/admin/users"),
+      api("/api/admin/bookings"),
+      api("/api/admin/apartment-bookings"),
+    ]);
     setAdminUsers(usersData.users);
     setAdminBookings(bookingsData.bookings);
+    setAdminApartmentBookings(apartmentBookingsData.bookings);
   };
 
   const loadAuditLogs = async () => {
@@ -98,11 +125,15 @@ function App() {
   useEffect(() => {
     loadCsrf();
     loadSlots();
+    loadApartments();
     loadUser();
   }, []);
 
   useEffect(() => {
-    if (user) loadBookings();
+    if (user) {
+      loadBookings();
+      loadApartmentBookings();
+    }
   }, [user]);
 
   useEffect(() => {
@@ -243,7 +274,9 @@ function App() {
         });
         await loadUser();
         await loadSlots();
+        await loadApartments();
         await loadBookings();
+        await loadApartmentBookings();
         await loadStats();
         const me = await api("/api/me");
         if (me.user.role === "admin") await loadAdminData();
@@ -263,6 +296,8 @@ function App() {
         await api("/api/logout", { method: "POST", body: JSON.stringify({ _csrf: csrfToken }) });
         setUser(null);
         setBookings([]);
+        setApartmentBookings([]);
+        setAdminApartmentBookings([]);
         setView(views.home);
         notify("success", "Logged out.");
         await loadCsrf();
@@ -369,6 +404,29 @@ function App() {
     });
   };
 
+  const onBookApartment = async (apartmentId) => {
+    const payload = apartmentForm[apartmentId] || { checkIn: "", checkOut: "", guests: 1 };
+    await withLoading(`bookApartment-${apartmentId}`, async () => {
+      try {
+        await api(`/api/apartments/${apartmentId}/book`, {
+          method: "POST",
+          body: JSON.stringify({
+            checkIn: payload.checkIn,
+            checkOut: payload.checkOut,
+            guests: Number(payload.guests || 1),
+            _csrf: csrfToken,
+          }),
+        });
+        notify("success", "Apartment booked successfully.");
+        await loadApartmentBookings();
+        if (isAdmin) await loadAdminData();
+        await loadCsrf();
+      } catch (err) {
+        notify("error", err.message);
+      }
+    });
+  };
+
   const onCancel = async (id) => {
     await withLoading(`cancel-${id}`, async () => {
       try {
@@ -440,6 +498,81 @@ function App() {
               ))}
             </tbody>
           </table>
+          </div>
+          <div className="section-head" style={{ marginTop: 20 }}>
+            <h2>Available Apartments</h2>
+            <span className="pill">{apartments.length} apartment(s)</span>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Apartment</th><th>Location</th><th>Price/Night</th><th>Bedrooms</th><th>Max Guests</th><th>Book</th>
+                </tr>
+              </thead>
+              <tbody>
+                {apartments.length === 0 && (
+                  <tr><td colSpan={6}>No apartments available yet.</td></tr>
+                )}
+                {apartments.map((a) => {
+                  const form = apartmentForm[a.id] || { checkIn: "", checkOut: "", guests: 1 };
+                  return (
+                    <tr key={a.id}>
+                      <td>{a.title}</td>
+                      <td>{a.location}</td>
+                      <td>${a.pricePerNight}</td>
+                      <td>{a.bedrooms}</td>
+                      <td>{a.maxGuests}</td>
+                      <td>
+                        {!user ? (
+                          "Login first"
+                        ) : isAdmin ? (
+                          "Admin view only"
+                        ) : (
+                          <div style={{ display: "grid", gap: 6 }}>
+                            <input
+                              type="date"
+                              value={form.checkIn}
+                              onChange={(e) =>
+                                setApartmentForm((prev) => ({
+                                  ...prev,
+                                  [a.id]: { ...form, checkIn: e.target.value },
+                                }))
+                              }
+                            />
+                            <input
+                              type="date"
+                              value={form.checkOut}
+                              onChange={(e) =>
+                                setApartmentForm((prev) => ({
+                                  ...prev,
+                                  [a.id]: { ...form, checkOut: e.target.value },
+                                }))
+                              }
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={a.maxGuests}
+                              value={form.guests}
+                              onChange={(e) =>
+                                setApartmentForm((prev) => ({
+                                  ...prev,
+                                  [a.id]: { ...form, guests: e.target.value },
+                                }))
+                              }
+                            />
+                            <button disabled={isLoading(`bookApartment-${a.id}`)} onClick={() => onBookApartment(a.id)}>
+                              {isLoading(`bookApartment-${a.id}`) ? "Booking..." : "Book Apartment"}
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </section>
       )}
@@ -641,6 +774,30 @@ function App() {
             <span>Page {bookingsPaginated.current} / {bookingsPaginated.totalPages}</span>
             <button disabled={bookingsPaginated.current >= bookingsPaginated.totalPages} onClick={() => setBookingsPage((p) => p + 1)}>Next</button>
           </div>
+          <h3>All Apartment Bookings</h3>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>User</th><th>Email</th><th>Apartment</th><th>Location</th><th>Check-In</th><th>Check-Out</th><th>Guests</th><th>Status</th></tr></thead>
+              <tbody>
+                {adminApartmentBookings.length === 0 && (
+                  <tr><td colSpan={9}>No apartment bookings found.</td></tr>
+                )}
+                {adminApartmentBookings.map((b) => (
+                  <tr key={b.id}>
+                    <td>{b.id}</td>
+                    <td>{b.userName}</td>
+                    <td>{b.userEmail}</td>
+                    <td>{b.title}</td>
+                    <td>{b.location}</td>
+                    <td>{b.checkIn}</td>
+                    <td>{b.checkOut}</td>
+                    <td>{b.guests}</td>
+                    <td>{b.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
@@ -648,7 +805,7 @@ function App() {
         <section className="card">
           <div className="section-head">
             <h2>My Bookings</h2>
-            <span className="pill">{bookings.length} total</span>
+            <span className="pill">{bookings.length + apartmentBookings.length} total</span>
           </div>
           <div className="table-wrap">
           <table>
@@ -665,6 +822,28 @@ function App() {
               ))}
             </tbody>
           </table>
+          </div>
+          <h3>My Apartment Bookings</h3>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>Apartment</th><th>Location</th><th>Check-In</th><th>Check-Out</th><th>Guests</th><th>Status</th></tr></thead>
+              <tbody>
+                {apartmentBookings.length === 0 && (
+                  <tr><td colSpan={7}>You have no apartment bookings yet.</td></tr>
+                )}
+                {apartmentBookings.map((b) => (
+                  <tr key={b.id}>
+                    <td>{b.id}</td>
+                    <td>{b.title}</td>
+                    <td>{b.location}</td>
+                    <td>{b.checkIn}</td>
+                    <td>{b.checkOut}</td>
+                    <td>{b.guests}</td>
+                    <td>{b.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

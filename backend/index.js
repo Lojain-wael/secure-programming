@@ -53,6 +53,28 @@ CREATE TABLE IF NOT EXISTS bookings (
   FOREIGN KEY(user_id) REFERENCES users(id),
   FOREIGN KEY(slot_id) REFERENCES slots(id)
 );
+CREATE TABLE IF NOT EXISTS apartments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  location TEXT NOT NULL,
+  price_per_night REAL NOT NULL CHECK(price_per_night >= 0),
+  bedrooms INTEGER NOT NULL CHECK(bedrooms >= 1),
+  max_guests INTEGER NOT NULL CHECK(max_guests >= 1),
+  is_available INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS apartment_bookings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  apartment_id INTEGER NOT NULL,
+  check_in TEXT NOT NULL,
+  check_out TEXT NOT NULL,
+  guests INTEGER NOT NULL CHECK(guests >= 1),
+  status TEXT NOT NULL CHECK(status IN ('booked','cancelled')),
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(apartment_id) REFERENCES apartments(id)
+);
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_user_id INTEGER,
@@ -67,6 +89,8 @@ CREATE INDEX IF NOT EXISTS idx_bookings_user ON bookings(user_id);
 CREATE INDEX IF NOT EXISTS idx_bookings_slot ON bookings(slot_id);
 CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_user_id);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_apartment_bookings_user ON apartment_bookings(user_id);
+CREATE INDEX IF NOT EXISTS idx_apartment_bookings_apartment ON apartment_bookings(apartment_id);
 `);
 
 app.use(helmet());
@@ -86,7 +110,7 @@ const csrfProtection = csrf({
     secure: COOKIE_SECURE,
   },
 });
-const csrfIgnoredPaths = new Set(["/api/csrf-token", "/api/health", "/api/slots"]);
+const csrfIgnoredPaths = new Set(["/api/csrf-token", "/api/health", "/api/slots", "/api/apartments"]);
 
 const loginLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -138,6 +162,25 @@ function ensureDefaultAdmin() {
     );
   logAudit(Number(info.lastInsertRowid), "seed", "user", Number(info.lastInsertRowid), "default admin account");
   console.log(`[INFO] Default admin created: ${DEFAULT_ADMIN_EMAIL}`);
+}
+
+function ensureDefaultApartments() {
+  const count = db.prepare("SELECT COUNT(*) as count FROM apartments").get().count;
+  if (count > 0) return;
+
+  const stmt = db.prepare(
+    `INSERT INTO apartments (title, location, price_per_night, bedrooms, max_guests, is_available, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?)`
+  );
+  const now = new Date().toISOString();
+  const seedData = [
+    ["Palm View Apartment", "Dubai Marina", 420, 2, 4],
+    ["City Center Studio", "Downtown Dubai", 260, 1, 2],
+    ["Family Beach Flat", "Jumeirah Beach", 510, 3, 6],
+    ["Business Executive Suite", "Business Bay", 350, 2, 3],
+  ];
+  for (const apt of seedData) stmt.run(...apt, now);
+  console.log("[INFO] Seeded default apartments.");
 }
 
 function validateDateTime(date, time) {
@@ -232,6 +275,17 @@ app.get("/api/slots", (_req, res) => {
   res.json({ slots: rows });
 });
 
+app.get("/api/apartments", (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, title, location, price_per_night as pricePerNight, bedrooms, max_guests as maxGuests, is_available as isAvailable
+       FROM apartments
+       ORDER BY id DESC`
+    )
+    .all();
+  res.json({ apartments: rows });
+});
+
 app.post(
   "/api/admin/slots",
   authRequired,
@@ -319,6 +373,19 @@ app.get("/api/bookings", authRequired, (req, res) => {
   res.json({ bookings: rows });
 });
 
+app.get("/api/apartment-bookings", authRequired, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT b.id, b.check_in as checkIn, b.check_out as checkOut, b.guests, b.status, a.title, a.location, a.price_per_night as pricePerNight
+       FROM apartment_bookings b
+       JOIN apartments a ON a.id = b.apartment_id
+       WHERE b.user_id = ?
+       ORDER BY b.id DESC`
+    )
+    .all(req.user.id);
+  res.json({ bookings: rows });
+});
+
 app.get("/api/admin/bookings", authRequired, adminRequired, (_req, res) => {
   const rows = db
     .prepare(
@@ -326,6 +393,21 @@ app.get("/api/admin/bookings", authRequired, adminRequired, (_req, res) => {
        FROM bookings b
        JOIN users u ON u.id = b.user_id
        JOIN slots s ON s.id = b.slot_id
+       ORDER BY b.id DESC`
+    )
+    .all();
+  res.json({ bookings: rows });
+});
+
+app.get("/api/admin/apartment-bookings", authRequired, adminRequired, (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT b.id, b.check_in as checkIn, b.check_out as checkOut, b.guests, b.status, b.created_at as createdAt,
+              u.name as userName, u.email as userEmail,
+              a.title, a.location, a.price_per_night as pricePerNight
+       FROM apartment_bookings b
+       JOIN users u ON u.id = b.user_id
+       JOIN apartments a ON a.id = b.apartment_id
        ORDER BY b.id DESC`
     )
     .all();
@@ -375,6 +457,48 @@ app.get("/api/dashboard/stats", authRequired, (req, res) => {
     stats: { myBookings },
   });
 });
+
+app.post(
+  "/api/apartments/:id/book",
+  authRequired,
+  param("id").isInt(),
+  body("checkIn").matches(/^\d{4}-\d{2}-\d{2}$/),
+  body("checkOut").matches(/^\d{4}-\d{2}-\d{2}$/),
+  body("guests").isInt({ min: 1, max: 12 }),
+  handleValidation,
+  (req, res) => {
+    const apartmentId = Number(req.params.id);
+    const { checkIn, checkOut, guests } = req.body;
+    const apartment = db.prepare("SELECT * FROM apartments WHERE id = ?").get(apartmentId);
+    if (!apartment || apartment.is_available !== 1) return res.status(400).json({ error: "Apartment unavailable." });
+
+    const checkInDate = new Date(`${checkIn}T00:00:00`);
+    const checkOutDate = new Date(`${checkOut}T00:00:00`);
+    if (Number.isNaN(checkInDate.getTime()) || Number.isNaN(checkOutDate.getTime()) || checkOutDate <= checkInDate) {
+      return res.status(400).json({ error: "Invalid booking date range." });
+    }
+    if (guests > apartment.max_guests) {
+      return res.status(400).json({ error: "Guest count exceeds apartment limit." });
+    }
+
+    const overlap = db
+      .prepare(
+        `SELECT id FROM apartment_bookings
+         WHERE apartment_id = ? AND status = 'booked'
+           AND NOT (check_out <= ? OR check_in >= ?)`
+      )
+      .get(apartmentId, checkIn, checkOut);
+    if (overlap) return res.status(409).json({ error: "Apartment already booked for selected dates." });
+
+    const info = db
+      .prepare(
+        "INSERT INTO apartment_bookings (user_id, apartment_id, check_in, check_out, guests, status, created_at) VALUES (?,?,?,?,?,'booked',?)"
+      )
+      .run(req.user.id, apartmentId, checkIn, checkOut, guests, new Date().toISOString());
+    logAudit(req.user.id, "create", "apartment_booking", Number(info.lastInsertRowid), `apartment=${apartmentId}`);
+    res.status(201).json({ message: "Apartment booked successfully." });
+  }
+);
 
 app.post(
   "/api/bookings",
@@ -444,5 +568,6 @@ app.use((err, _req, res, _next) => {
 
 app.listen(PORT, () => {
   ensureDefaultAdmin();
+  ensureDefaultApartments();
   console.log(`Backend running on http://localhost:${PORT}`);
 });
